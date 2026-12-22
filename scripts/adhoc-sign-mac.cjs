@@ -74,10 +74,13 @@ exports.default = async function afterPack(context) {
 
   const appName = `${context.packager.appInfo.productFilename}.app`;
   const appPath = path.join(context.appOutDir, appName);
-  const entitlementsPath = path.resolve(__dirname, 'entitlements.mac.plist');
+  const entitlementsPath = path.resolve(__dirname, '..', 'electron', 'entitlements.mac.plist');
 
   if (!fs.existsSync(appPath)) {
     throw new Error(`[adhoc-sign-mac] Expected app bundle not found: ${appPath}`);
+  }
+  if (!fs.existsSync(entitlementsPath)) {
+    throw new Error(`[adhoc-sign-mac] Entitlements plist not found: ${entitlementsPath}`);
   }
 
   console.log(`[adhoc-sign-mac] Ad-hoc signing ${appPath} inside-out...`);
