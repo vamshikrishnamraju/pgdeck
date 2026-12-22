@@ -1027,6 +1027,10 @@ export const WorkbenchApp: React.FC = () => {
               await api.updateRow(connId, activeTab.schemaName!, activeTab.objectName!, pk, changes);
               await loadTableTab(activeTab.id, connId, activeTab.schemaName!, activeTab.objectName!);
             }}
+            onBulkUpdateColumn={async (pks, column, value) => {
+              await api.bulkUpdateColumn(connId, activeTab.schemaName!, activeTab.objectName!, pks, column, value);
+              await loadTableTab(activeTab.id, connId, activeTab.schemaName!, activeTab.objectName!);
+            }}
             onDeleteRows={async (pks) => {
               await api.deleteRows(connId, activeTab.schemaName!, activeTab.objectName!, pks);
               await loadTableTab(activeTab.id, connId, activeTab.schemaName!, activeTab.objectName!);
@@ -1043,10 +1047,33 @@ export const WorkbenchApp: React.FC = () => {
 
     if (activeTab.tabType === 'structure') {
       const data = structureData[activeTab.id];
+      const connId = activeTab.connectionId ?? activeConnId;
       return (
         <ErrorBoundary label="Structure Inspector">
           <Suspense fallback={<LazyFallback />}>
-            {data ? <StructureView {...data} onOpenDdlInEditor={(ddl) => openNewQueryTab(`DDL ${data.name}`, ddl)} onNotify={notify} /> : <LazyFallback />}
+            {data ? (
+              <StructureView
+                {...data}
+                connectionId={connId}
+                isReadOnly={Boolean(connections.find((c) => c.id === connId)?.isReadOnly)}
+                onOpenDdlInEditor={(ddl) => openNewQueryTab(`DDL ${data.name}`, ddl)}
+                onStructureChanged={async () => {
+                  if (!connId || !activeTab.schemaName || !activeTab.objectName) return;
+                  const refreshed = await api.getTableStructure(connId, activeTab.schemaName, activeTab.objectName);
+                  setStructureData((p) => ({ ...p, [activeTab.id]: refreshed }));
+                  await refreshMetadata(connId, activeSchema, true);
+                  // Also refresh any open data tab for this exact table
+                  for (const t of tabs) {
+                    if (t.tabType === 'table' && t.schemaName === activeTab.schemaName && t.objectName === activeTab.objectName) {
+                      loadTableTab(t.id, connId, t.schemaName, t.objectName);
+                    }
+                  }
+                }}
+                onNotify={notify}
+              />
+            ) : (
+              <LazyFallback />
+            )}
           </Suspense>
         </ErrorBoundary>
       );

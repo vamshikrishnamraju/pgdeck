@@ -399,6 +399,69 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
     return pgManager.deleteRows(conn, schema, name, body.primaryKeys);
   });
 
+  // ── Full Column DDL Editing & Bulk Column Update ─────────────────────────
+  app.post('/api/db/:connId/table/:schema/:name/columns', async (req, reply) => {
+    const { connId, schema, name } = req.params as { connId: string; schema: string; name: string };
+    const body = z
+      .object({
+        name: z.string().min(1).max(128),
+        dataType: z.string().min(1).max(128),
+        isNullable: z.boolean().default(true),
+        defaultValue: z.string().nullable().optional(),
+        comment: z.string().nullable().optional(),
+      })
+      .parse(req.body);
+    const conn = requireConn(connId);
+    const res = await pgManager.addColumn(conn, schema, name, body);
+    return reply.status(201).send(res);
+  });
+
+  app.patch('/api/db/:connId/table/:schema/:name/columns/:col', async (req) => {
+    const { connId, schema, name, col } = req.params as {
+      connId: string;
+      schema: string;
+      name: string;
+      col: string;
+    };
+    const body = z
+      .object({
+        name: z.string().min(1).max(128).optional(),
+        dataType: z.string().min(1).max(128).optional(),
+        usingExpression: z.string().nullable().optional(),
+        isNullable: z.boolean().optional(),
+        defaultValue: z.string().nullable().optional(),
+        comment: z.string().nullable().optional(),
+      })
+      .parse(req.body);
+    const conn = requireConn(connId);
+    return pgManager.alterColumn(conn, schema, name, col, body);
+  });
+
+  app.delete('/api/db/:connId/table/:schema/:name/columns/:col', async (req) => {
+    const { connId, schema, name, col } = req.params as {
+      connId: string;
+      schema: string;
+      name: string;
+      col: string;
+    };
+    const { cascade } = req.query as { cascade?: string };
+    const conn = requireConn(connId);
+    return pgManager.dropColumn(conn, schema, name, col, cascade === 'true' || cascade === '1');
+  });
+
+  app.patch('/api/db/:connId/table/:schema/:name/bulk-update', async (req) => {
+    const { connId, schema, name } = req.params as { connId: string; schema: string; name: string };
+    const body = z
+      .object({
+        primaryKeys: z.array(z.record(z.unknown())).min(1),
+        column: z.string().min(1),
+        value: z.unknown(),
+      })
+      .parse(req.body);
+    const conn = requireConn(connId);
+    return pgManager.bulkUpdateColumn(conn, schema, name, body.primaryKeys, body.column, body.value ?? null);
+  });
+
   app.get('/api/db/:connId/table/:schema/:name/export', async (req, reply) => {
     const { connId, schema, name } = req.params as { connId: string; schema: string; name: string };
     const { format = 'csv' } = req.query as { format?: 'csv' | 'json' };

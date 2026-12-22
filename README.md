@@ -26,6 +26,9 @@
 ### In-App MCP Server Hub (JSON-RPC 2.0 Tool Tester & Configs)
 ![PgDeck MCP Server Hub](./docs/screenshots/05-mcp-hub.png)
 
+### Full Column DDL Editor (`ALTER TABLE` w/ Live SQL Preview)
+![PgDeck Column DDL Editor](./docs/screenshots/08-column-editor.png)
+
 ### Live Server Activity Monitor (`pg_stat_activity`)
 ![PgDeck Server Activity Monitor](./docs/screenshots/03-server-monitor.png)
 
@@ -71,7 +74,7 @@
 - **CodeMirror 6 SQL Editor + Schema-Aware Autocomplete**: Live suggestions for schemas, tables, views, materialized views, columns (with PK/type badges), table dot-notation (`users.`), alias resolution (`u.`), functions, enums, snippets, and keywords.
 - **6 Curated Material Themes** (UI + SQL syntax synced): *Slate Dark*, *Midnight Teal*, *Obsidian Amber*, *Nord Frost*, *Crisp Light*, and *Warm Paper*.
 - **Material React Table (MRT v3) Data Grid**: 2-line non-truncating headers (`name` + `type`), smart trailing-zero numeric display trimming, right-aligned numbers, server-side sorting (multi-sort), column filtering (`>100`, `<=20`, `=foo`, `is null`), global search, single-query `COUNT(*) OVER()` pagination, column resizing/ordering/pinning/visibility, density toggle, cell JSON inspector drawer, and CSV/JSON/SQL `INSERT` export.
-- **Full Row CRUD**: Type-aware row insertion modal (boolean switch, enum select, JSON validation, NULL toggle), PK-safe row editing, single & bulk row deletion with confirmation preview.
+- **Full Row CRUD & Full Column Editing**: Type-aware row insertion modal (boolean switch, enum select, JSON validation, NULL toggle), **inline double-click cell editing**, **bulk column update** across selected rows, PK-safe row editing, single & bulk row deletion, and **full `ALTER TABLE` column DDL editing** in Structure Inspector (add, rename, alter type w/ optional `USING` cast, toggle `NOT NULL`, set/drop `DEFAULT`, edit/clear comments, drop w/ `CASCADE`, live SQL preview, cache invalidation, and read-only `403` guard).
 - **Schema Explorer & Structure/DDL Inspector**: Multi-schema navigator for tables, views, materialized views, functions, sequences, indexes, triggers, and enums with live search, column expansion, pinned favorites, and full Structure/DDL inspection.
 - **Auto-Refresh (`Off`, `5s`, `10s`, `20s`, `25s`)**: Live countdown bar, **automatic pause while editing**, and **live cell diff heatmap** pulsing added/modified cells on refresh.
 - **Draggable Panels & Layout**: Drag the sidebar header to dock Left/Right, drag Editor/Results pane headers to swap, drag tabs to reorder, drag split dividers to resize, plus presets (*Classic IDE*, *Side-by-Side*, *Focus Grid*, *Focus SQL*).

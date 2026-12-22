@@ -408,3 +408,168 @@ export function detectDestructiveSql(sql: string): { destructive: boolean; reaso
 
   return { destructive: reasons.length > 0, reasons: Array.from(new Set(reasons)) };
 }
+
+export interface AddColumnSpec {
+  name: string;
+  dataType: string;
+  isNullable: boolean;
+  defaultValue?: string | null;
+  comment?: string | null;
+}
+
+export interface AlterColumnTarget {
+  name: string;
+  dataType: string;
+  isNullable: boolean;
+  defaultValue: string | null;
+  comment: string | null;
+}
+
+export interface AlterColumnSpec {
+  name?: string;
+  dataType?: string;
+  usingExpression?: string | null;
+  isNullable?: boolean;
+  defaultValue?: string | null;
+  comment?: string | null;
+}
+
+const SAFE_PG_TYPE_RE = /^[A-Za-z_][A-Za-z0-9_.\s(),"]*(\[\])*$/;
+
+function assertSafePgType(dataType: string): string {
+  const trimmed = dataType.trim();
+  if (!trimmed || trimmed.includes(';') || trimmed.includes('--') || !SAFE_PG_TYPE_RE.test(trimmed)) {
+    throw new Error(`Invalid PostgreSQL data type: "${dataType}"`);
+  }
+  return trimmed;
+}
+
+function assertSafeExpr(expr: string, label: string): string {
+  const trimmed = expr.trim();
+  if (!trimmed || trimmed.includes(';') || trimmed.includes('--')) {
+    throw new Error(`Invalid SQL ${label} expression`);
+  }
+  return trimmed;
+}
+
+function quoteLiteral(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}
+
+export function buildAddColumnSql(schema: string, table: string, spec: AddColumnSpec): string[] {
+  const target = qualifiedName(schema, table);
+  const colIdent = quoteIdent(spec.name.trim());
+  const safeType = assertSafePgType(spec.dataType);
+
+  const parts = [`ALTER TABLE ${target} ADD COLUMN ${colIdent} ${safeType}`];
+  if (!spec.isNullable) parts.push('NOT NULL');
+  if (spec.defaultValue !== undefined && spec.defaultValue !== null && spec.defaultValue.trim() !== '') {
+    parts.push(`DEFAULT ${assertSafeExpr(spec.defaultValue, 'default')}`);
+  }
+
+  const stmts = [parts.join(' ')];
+  if (spec.comment !== undefined && spec.comment !== null && spec.comment.trim() !== '') {
+    stmts.push(`COMMENT ON COLUMN ${target}.${colIdent} IS ${quoteLiteral(spec.comment.trim())}`);
+  }
+  return stmts;
+}
+
+export function buildAlterColumnSql(
+  schema: string,
+  table: string,
+  existing: AlterColumnTarget,
+  next: AlterColumnSpec,
+): string[] {
+  const target = qualifiedName(schema, table);
+  const oldIdent = quoteIdent(existing.name);
+  const nextName = next.name?.trim() ? next.name.trim() : existing.name;
+  const newIdent = quoteIdent(nextName);
+  const stmts: string[] = [];
+
+  if (next.dataType !== undefined && next.dataType.trim() !== '' && next.dataType.trim().toLowerCase() !== existing.dataType.trim().toLowerCase()) {
+    const safeType = assertSafePgType(next.dataType);
+    const usingClause =
+      next.usingExpression && next.usingExpression.trim() !== ''
+        ? ` USING ${assertSafeExpr(next.usingExpression, 'USING')}`
+        : '';
+    stmts.push(`ALTER TABLE ${target} ALTER COLUMN ${oldIdent} TYPE ${safeType}${usingClause}`);
+  }
+
+  if (next.isNullable !== undefined && next.isNullable !== existing.isNullable) {
+    stmts.push(
+      `ALTER TABLE ${target} ALTER COLUMN ${oldIdent} ${next.isNullable ? 'DROP NOT NULL' : 'SET NOT NULL'}`,
+    );
+  }
+
+  if (next.defaultValue !== undefined) {
+    const cleanNext = (next.defaultValue ?? '').trim();
+    const cleanPrev = (existing.defaultValue ?? '').trim();
+    if (cleanNext !== cleanPrev) {
+      if (cleanNext === '') {
+        stmts.push(`ALTER TABLE ${target} ALTER COLUMN ${oldIdent} DROP DEFAULT`);
+      } else {
+        stmts.push(`ALTER TABLE ${target} ALTER COLUMN ${oldIdent} SET DEFAULT ${assertSafeExpr(cleanNext, 'default')}`);
+      }
+    }
+  }
+
+  if (nextName !== existing.name) {
+    stmts.push(`ALTER TABLE ${target} RENAME COLUMN ${oldIdent} TO ${newIdent}`);
+  }
+
+  if (next.comment !== undefined) {
+    const cleanNext = (next.comment ?? '').trim();
+    const cleanPrev = (existing.comment ?? '').trim();
+    if (cleanNext !== cleanPrev) {
+      stmts.push(
+        cleanNext === ''
+          ? `COMMENT ON COLUMN ${target}.${newIdent} IS NULL`
+          : `COMMENT ON COLUMN ${target}.${newIdent} IS ${quoteLiteral(cleanNext)}`,
+      );
+    }
+  }
+
+  return stmts;
+}
+
+export function buildDropColumnSql(schema: string, table: string, column: string, cascade = false): string {
+  return `ALTER TABLE ${qualifiedName(schema, table)} DROP COLUMN ${quoteIdent(column)}${cascade ? ' CASCADE' : ''}`;
+}
+
+export function buildBulkUpdateColumnQuery(
+  schema: string,
+  table: string,
+  allowedColumns: Map<string, string>,
+  primaryKeyColumns: string[],
+  rows: Record<string, unknown>[],
+  column: string,
+  value: unknown,
+): { sql: string; params: unknown[] } {
+  const colType = allowedColumns.get(column);
+  if (!colType) {
+    throw new Error(`Unknown column: "${column}"`);
+  }
+  if (primaryKeyColumns.length === 0 || primaryKeyColumns.some((c) => !allowedColumns.has(c))) {
+    throw new Error('Valid primary key columns are required for bulk update');
+  }
+  if (rows.length === 0) {
+    throw new Error('At least one row must be specified for bulk update');
+  }
+
+  const params: unknown[] = [serializeValueForPg(value, colType)];
+  const tuples = rows.map((row) => {
+    const conds = primaryKeyColumns.map((pk) => {
+      if (!(pk in row) || row[pk] === undefined) {
+        throw new Error(`Missing primary key value for column "${pk}"`);
+      }
+      params.push(serializeValueForPg(row[pk], allowedColumns.get(pk)!));
+      return `${quoteIdent(pk)} = $${params.length}`;
+    });
+    return `(${conds.join(' AND ')})`;
+  });
+
+  return {
+    sql: `UPDATE ${qualifiedName(schema, table)} SET ${quoteIdent(column)} = $1 WHERE (${tuples.join(' OR ')}) RETURNING *`,
+    params,
+  };
+}

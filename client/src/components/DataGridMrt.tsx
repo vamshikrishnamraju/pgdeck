@@ -94,6 +94,7 @@ interface DataGridMrtProps {
   }) => void;
   onInsertRow?: (data: Record<string, unknown>) => Promise<void>;
   onUpdateRow?: (primaryKey: Record<string, unknown>, changes: Record<string, unknown>) => Promise<void>;
+  onBulkUpdateColumn?: (primaryKeys: Record<string, unknown>[], column: string, value: unknown) => Promise<void>;
   onDeleteRows?: (primaryKeys: Record<string, unknown>[]) => Promise<void>;
   onOpenTable?: (schema: string, name: string, type: 'table') => void;
   initialUiState?: Record<string, unknown>;
@@ -134,6 +135,7 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
   onQueryChange,
   onInsertRow,
   onUpdateRow,
+  onBulkUpdateColumn,
   onDeleteRows,
   onOpenTable,
   initialUiState,
@@ -159,13 +161,15 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
   const [density, setDensity] = useState<MRT_DensityState>((initialUiState?.density as MRT_DensityState) ?? 'compact');
   const [rowSelection, setRowSelection] = useState<MRT_RowSelectionState>({});
 
-  // Insert / Edit / Delete dialog state
+  // Insert / Edit / Delete / Bulk / Inline dialog state
   const [insertOpen, setInsertOpen] = useState(false);
   const [insertDraft, setInsertDraft] = useState<Record<string, string>>({});
   const [nullFlags, setNullFlags] = useState<Record<string, boolean>>({});
   const [editRow, setEditRow] = useState<Record<string, unknown> | null>(null);
   const [editDraft, setEditDraft] = useState<Record<string, unknown>>({});
   const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown>[] | null>(null);
+  const [inlineCell, setInlineCell] = useState<{ rowId: string; pk: Record<string, unknown>; col: ColumnInfo; value: string } | null>(null);
+  const [bulkEdit, setBulkEdit] = useState<{ pks: Record<string, unknown>[]; column: string; value: string; setNull: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Import CSV dialog
@@ -201,7 +205,7 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
 
   // Auto-refresh countdown
   const [countdown, setCountdown] = useState<number>(autoRefreshSeconds);
-  const isEditing = Boolean(insertOpen || editRow || deleteTarget || importOpen);
+  const isEditing = Boolean(insertOpen || editRow || deleteTarget || importOpen || inlineCell || bulkEdit);
 
   useEffect(() => {
     onEditingChange?.(isEditing);
@@ -408,6 +412,57 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
     }
   };
 
+  const handleCommitInlineCell = async () => {
+    if (!inlineCell || !onUpdateRow) {
+      setInlineCell(null);
+      return;
+    }
+    const { pk, col, value } = inlineCell;
+    setSaving(true);
+    try {
+      let coerced: unknown = value;
+      const dt = col.dataType.toLowerCase();
+      if (value.trim().toLowerCase() === 'null' && col.isNullable) coerced = null;
+      else if (dt === 'boolean') coerced = value.trim().toLowerCase() === 'true' || value.trim() === '1';
+      else if (dt === 'json' || dt === 'jsonb') coerced = JSON.parse(value);
+      else if (dt.includes('int') || dt.includes('numeric') || dt.includes('double') || dt.includes('real'))
+        coerced = value.trim() === '' ? null : Number(value);
+      await onUpdateRow(pk, { [col.name]: coerced });
+      setInlineCell(null);
+      onNotify?.(`Updated ${col.name}`, 'success');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Inline edit failed', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmBulkEdit = async () => {
+    if (!bulkEdit || !onBulkUpdateColumn) return;
+    const colMeta = columnsMeta.find((c) => c.name === bulkEdit.column);
+    if (!colMeta) return;
+    setSaving(true);
+    try {
+      let coerced: unknown = null;
+      if (!bulkEdit.setNull) {
+        const dt = colMeta.dataType.toLowerCase();
+        if (dt === 'boolean') coerced = bulkEdit.value.trim().toLowerCase() === 'true' || bulkEdit.value.trim() === '1';
+        else if (dt === 'json' || dt === 'jsonb') coerced = JSON.parse(bulkEdit.value);
+        else if (dt.includes('int') || dt.includes('numeric') || dt.includes('double') || dt.includes('real'))
+          coerced = Number(bulkEdit.value);
+        else coerced = bulkEdit.value;
+      }
+      await onBulkUpdateColumn(bulkEdit.pks, bulkEdit.column, coerced);
+      onNotify?.(`Updated "${bulkEdit.column}" on ${bulkEdit.pks.length} row(s)`, 'success');
+      setBulkEdit(null);
+      setRowSelection({});
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Bulk update failed', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const mrtColumns = useMemo<MRT_ColumnDef<Record<string, unknown>>[]>(
     () =>
       columnsMeta.map((col) => {
@@ -469,12 +524,54 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
             const rowKey = row.id;
             const isAddedRow = liveDiff?.addedKeys.includes(rowKey);
             const isChangedCell = Boolean(liveDiff?.modifiedCells[rowKey]?.[col.name]);
+            const canInlineEdit = isEditable && !col.isPrimaryKey && Boolean(onUpdateRow) && typeof val !== 'object';
+            const isEditingThisCell = inlineCell?.rowId === rowKey && inlineCell?.col.name === col.name;
+
+            if (isEditingThisCell && inlineCell) {
+              return (
+                <TextField
+                  data-testid="inline-cell-input"
+                  size="small"
+                  autoFocus
+                  fullWidth
+                  value={inlineCell.value}
+                  onChange={(e) => setInlineCell((p) => (p ? { ...p, value: e.target.value } : null))}
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCommitInlineCell();
+                    } else if (e.key === 'Escape') {
+                      setInlineCell(null);
+                    }
+                  }}
+                  onBlur={() => setInlineCell(null)}
+                  InputProps={{ style: { fontFamily: '"JetBrains Mono", monospace', fontSize: 12, padding: '0 4px' } }}
+                  sx={{ '& input': { py: 0.25, px: 0.5 } }}
+                />
+              );
+            }
+
+            const startInline = () => {
+              if (canInlineEdit) {
+                setInlineCell({
+                  rowId: rowKey,
+                  pk: extractPk(row.original),
+                  col,
+                  value: val === null || val === undefined ? '' : String(val),
+                });
+              } else {
+                setInspectCell({ column: col.name, value: val });
+              }
+            };
 
             if (val === null || val === undefined) {
               return (
                 <Typography
+                  data-testid={`cell-${row.index}-${col.name}`}
                   component="span"
-                  sx={{ fontStyle: 'italic', opacity: 0.45, fontSize: '11px', fontFamily: '"JetBrains Mono", monospace' }}
+                  onDoubleClick={startInline}
+                  sx={{ fontStyle: 'italic', opacity: 0.45, fontSize: '11px', fontFamily: '"JetBrains Mono", monospace', cursor: canInlineEdit ? 'cell' : 'default', display: 'inline-block', width: '100%' }}
                 >
                   NULL
                 </Typography>
@@ -483,11 +580,13 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
             if (typeof val === 'boolean') {
               return (
                 <Chip
+                  data-testid={`cell-${row.index}-${col.name}`}
+                  onDoubleClick={startInline}
                   label={val ? 'true' : 'false'}
                   size="small"
                   color={val ? 'success' : 'default'}
                   variant="outlined"
-                  sx={{ height: 18, fontSize: '10.5px', fontFamily: '"JetBrains Mono", monospace' }}
+                  sx={{ height: 18, fontSize: '10.5px', fontFamily: '"JetBrains Mono", monospace', cursor: canInlineEdit ? 'cell' : 'default' }}
                 />
               );
             }
@@ -498,16 +597,19 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
 
             return (
               <Stack
+                data-testid={`cell-${row.index}-${col.name}`}
                 direction="row"
                 alignItems="center"
                 justifyContent={isRightAlign ? 'flex-end' : 'flex-start'}
                 spacing={0.4}
-                onDoubleClick={() => setInspectCell({ column: col.name, value: val })}
+                onDoubleClick={startInline}
+                title={canInlineEdit ? 'Double-click to edit inline (Enter to save, Esc to cancel)' : undefined}
                 sx={{
                   width: '100%',
                   overflow: 'hidden',
                   borderRadius: 0.5,
                   px: isChangedCell || isAddedRow ? 0.5 : 0,
+                  cursor: canInlineEdit ? 'cell' : 'default',
                   bgcolor: isChangedCell
                     ? 'rgba(251, 191, 36, 0.24)'
                     : isAddedRow
@@ -572,7 +674,7 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
           },
         };
       }),
-    [columnsMeta, rows, liveDiff, connectionId],
+    [columnsMeta, rows, liveDiff, connectionId, inlineCell, isEditable, onUpdateRow],
   );
 
   const handleExport = (format: 'csv' | 'json' | 'sql') => {
@@ -674,6 +776,20 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
             onClick={() => setImportOpen(true)}
           >
             Import
+          </Button>
+        )}
+        {isEditable && onBulkUpdateColumn && selectedCount > 0 && (
+          <Button
+            data-testid="grid-bulk-edit-btn"
+            variant="outlined"
+            startIcon={<EditOutlinedIcon sx={{ fontSize: 15 }} />}
+            onClick={() => {
+              const pks = mrt.getSelectedRowModel().rows.map((r) => extractPk(r.original));
+              const firstEditable = columnsMeta.find((c) => !c.isPrimaryKey)?.name ?? '';
+              setBulkEdit({ pks, column: firstEditable, value: '', setNull: false });
+            }}
+          >
+            Bulk Edit ({selectedCount})
           </Button>
         )}
         {isEditable && onDeleteRows && selectedCount > 0 && (
@@ -1060,6 +1176,58 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
           <Button onClick={() => setDeleteTarget(null)}>Cancel</Button>
           <Button data-testid="confirm-delete-btn" variant="contained" color="error" disabled={saving} onClick={handleConfirmDelete}>
             {saving ? 'Deleting...' : 'Delete'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Bulk Edit Column Dialog */}
+      <Dialog data-testid="bulk-edit-dialog" open={Boolean(bulkEdit)} onClose={() => setBulkEdit(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>Bulk Update Column ({bulkEdit?.pks.length ?? 0} rows)</DialogTitle>
+        <DialogContent dividers>
+          {bulkEdit && (
+            <Stack spacing={1.5}>
+              <TextField
+                data-testid="bulk-edit-column-select"
+                select
+                fullWidth
+                label="Target Column"
+                value={bulkEdit.column}
+                onChange={(e) => setBulkEdit((p) => (p ? { ...p, column: e.target.value } : null))}
+              >
+                {columnsMeta
+                  .filter((c) => !c.isPrimaryKey)
+                  .map((c) => (
+                    <MenuItem key={c.name} value={c.name}>
+                      {c.name} ({c.dataType})
+                    </MenuItem>
+                  ))}
+              </TextField>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={bulkEdit.setNull}
+                    onChange={(e) => setBulkEdit((p) => (p ? { ...p, setNull: e.target.checked } : null))}
+                  />
+                }
+                label="Set value to NULL"
+              />
+              {!bulkEdit.setNull && (
+                <TextField
+                  data-testid="bulk-edit-value-input"
+                  fullWidth
+                  label="New Value"
+                  value={bulkEdit.value}
+                  onChange={(e) => setBulkEdit((p) => (p ? { ...p, value: e.target.value } : null))}
+                  InputProps={{ style: { fontFamily: '"JetBrains Mono", monospace' } }}
+                />
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setBulkEdit(null)}>Cancel</Button>
+          <Button data-testid="bulk-edit-submit" variant="contained" disabled={saving} onClick={handleConfirmBulkEdit}>
+            {saving ? 'Updating...' : 'Apply to Selected'}
           </Button>
         </DialogActions>
       </Dialog>

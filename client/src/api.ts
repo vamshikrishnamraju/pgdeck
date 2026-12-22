@@ -293,4 +293,51 @@ export const api = {
       '/api/mcp',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+
+  // Full Column DDL Editing & Bulk Column Update
+  addColumn: (
+    connId: string,
+    schema: string,
+    table: string,
+    spec: { name: string; dataType: string; isNullable: boolean; defaultValue?: string | null; comment?: string | null },
+  ) =>
+    request<{ statements: string[] }>(
+      `/api/db/${connId}/table/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/columns`,
+      { method: 'POST', body: JSON.stringify(spec) },
+    ),
+  alterColumn: (
+    connId: string,
+    schema: string,
+    table: string,
+    column: string,
+    spec: {
+      name?: string;
+      dataType?: string;
+      usingExpression?: string | null;
+      isNullable?: boolean;
+      defaultValue?: string | null;
+      comment?: string | null;
+    },
+  ) =>
+    request<{ statements: string[] }>(
+      `/api/db/${connId}/table/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/columns/${encodeURIComponent(column)}`,
+      { method: 'PATCH', body: JSON.stringify(spec) },
+    ),
+  dropColumn: (connId: string, schema: string, table: string, column: string, cascade = false) =>
+    request<{ sql: string }>(
+      `/api/db/${connId}/table/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/columns/${encodeURIComponent(column)}${cascade ? '?cascade=true' : ''}`,
+      { method: 'DELETE' },
+    ),
+  bulkUpdateColumn: (
+    connId: string,
+    schema: string,
+    table: string,
+    primaryKeys: Record<string, unknown>[],
+    column: string,
+    value: unknown,
+  ) =>
+    request<{ updatedCount: number; rows: Record<string, unknown>[]; sql: string }>(
+      `/api/db/${connId}/table/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/bulk-update`,
+      { method: 'PATCH', body: JSON.stringify({ primaryKeys, column, value }) },
+    ),
 };

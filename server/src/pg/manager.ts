@@ -1,13 +1,19 @@
 import pg from 'pg';
 import type { ConnectionInput, ConnectionWithSecret } from '../types.js';
 import {
+  buildAddColumnSql,
+  buildAlterColumnSql,
+  buildBulkUpdateColumnQuery,
   buildDeleteRowsQuery,
+  buildDropColumnSql,
   buildInsertRowQuery,
   buildSelectRowsQuery,
   buildUpdateRowQuery,
   qualifiedName,
   quoteIdent,
   splitSqlStatements,
+  type AddColumnSpec,
+  type AlterColumnSpec,
   type FilterSpec,
   type SortSpec,
 } from './sqlBuilder.js';
@@ -1147,5 +1153,141 @@ export class PgManager {
         anyError: results.some((r) => !r.ok),
       },
     };
+  }
+
+  async addColumn(conn: ConnectionWithSecret, schema: string, table: string, spec: AddColumnSpec) {
+    if (conn.isReadOnly) {
+      throw Object.assign(new Error('Connection is marked read-only'), { statusCode: 403 });
+    }
+    const statements = buildAddColumnSql(schema, table, spec);
+    const pool = this.getPool(conn);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const stmt of statements) {
+        await client.query(stmt);
+      }
+      await client.query('COMMIT');
+      this.invalidateConnectionCache(conn.id);
+      return { statements };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async alterColumn(
+    conn: ConnectionWithSecret,
+    schema: string,
+    table: string,
+    columnName: string,
+    spec: AlterColumnSpec,
+  ) {
+    if (conn.isReadOnly) {
+      throw Object.assign(new Error('Connection is marked read-only'), { statusCode: 403 });
+    }
+    const meta = await this.getTableMeta(conn, schema, table, true);
+    const existing = meta.columns.find((c) => c.name === columnName);
+    if (!existing) {
+      throw Object.assign(new Error(`Column "${columnName}" not found on "${schema}"."${table}"`), {
+        statusCode: 404,
+      });
+    }
+    const statements = buildAlterColumnSql(
+      schema,
+      table,
+      {
+        name: existing.name,
+        dataType: existing.dataType,
+        isNullable: existing.isNullable,
+        defaultValue: existing.defaultValue,
+        comment: existing.comment,
+      },
+      spec,
+    );
+    if (statements.length === 0) {
+      return { statements: [] };
+    }
+    const pool = this.getPool(conn);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const stmt of statements) {
+        await client.query(stmt);
+      }
+      await client.query('COMMIT');
+      this.invalidateConnectionCache(conn.id);
+      return { statements };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async dropColumn(
+    conn: ConnectionWithSecret,
+    schema: string,
+    table: string,
+    columnName: string,
+    cascade = false,
+  ) {
+    if (conn.isReadOnly) {
+      throw Object.assign(new Error('Connection is marked read-only'), { statusCode: 403 });
+    }
+    const sql = buildDropColumnSql(schema, table, columnName, cascade);
+    const pool = this.getPool(conn);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(sql);
+      await client.query('COMMIT');
+      this.invalidateConnectionCache(conn.id);
+      return { sql };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async bulkUpdateColumn(
+    conn: ConnectionWithSecret,
+    schema: string,
+    table: string,
+    primaryKeys: Record<string, unknown>[],
+    column: string,
+    value: unknown,
+  ) {
+    if (conn.isReadOnly) {
+      throw Object.assign(new Error('Connection is marked read-only'), { statusCode: 403 });
+    }
+    const meta = await this.getTableMeta(conn, schema, table);
+    const { sql, params } = buildBulkUpdateColumnQuery(
+      schema,
+      table,
+      meta.allowedMap,
+      meta.primaryKeys,
+      primaryKeys,
+      column,
+      value,
+    );
+    const pool = this.getPool(conn);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(sql, params);
+      await client.query('COMMIT');
+      return { updatedCount: res.rowCount ?? 0, rows: res.rows, sql };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 }
