@@ -2,6 +2,8 @@
 
 > A lightweight, lightning-fast, high-real-estate PostgreSQL workbench built with **Material UI v6**, **Material React Table (MRT v3)**, **CodeMirror 6**, **Fastify**, **PostgreSQL (`pg`)**, **SQLite (WAL metadata store)**, **Electron**, and a built-in **JSON-RPC 2.0 MCP Server** (`stdio` + `HTTP`).
 
+> *Vibe coded along with **Google Antigravity**.*
+
 ---
 
 ## Architecture
