@@ -1,0 +1,32 @@
+appId: dev.pgdeck.workbench
+productName: PgDeck
+directories:
+  output: release
+files:
+  - electron/**/*
+  - server/dist/**/*
+  - client/dist/**/*
+  - package.json
+  - node_modules/**/*
+  - "!**/*.map"
+  - "!**/tests/**"
+  - "!e2e/**"
+  - "!psr/**"
+  - "!docker/**"
+asarUnpack:
+  - "**/better-sqlite3/**"
+linux:
+  target:
+    - AppImage
+    - dir
+  category: Development
+  synopsis: Lightweight PostgreSQL desktop workbench
+win:
+  target:
+    - portable
+    - nsis
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.developer-tools

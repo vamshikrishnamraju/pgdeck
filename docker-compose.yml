@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pgdeck-demo-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pgdeck_demo
+      POSTGRES_USER: pgdeck
+      POSTGRES_PASSWORD: pgdeck_dev_password
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - pgdeck_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pgdeck -d pgdeck_demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdeck_pgdata:

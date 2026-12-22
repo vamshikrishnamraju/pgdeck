@@ -1,0 +1,17 @@
+node_modules/
+dist/
+server/dist/
+client/dist/
+release/
+server/data/*.db*
+server/data/.pgdeck.key
+data/*.db*
+data/.pgdeck.key
+test-results/
+e2e/report/
+e2e/results.json
+e2e/screenshots/
+psr/reports/*.json
+*.log
+.DS_Store
+.env
