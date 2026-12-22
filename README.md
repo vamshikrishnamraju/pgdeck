@@ -6,6 +6,31 @@
 
 ---
 
+## Screenshots
+
+### SQL Workbench & Results Grid (`Slate Dark`)
+![PgDeck SQL Workbench in Slate Dark](./docs/screenshots/01-workbench-slate-dark.png)
+
+### Editable MRT v3 Table Grid (`Crisp Light`)
+![PgDeck MRT v3 Grid in Crisp Light](./docs/screenshots/02-mrt-grid-crisp-light.png)
+
+### Interactive Schema ER Diagram (`6 tables · 7 relationships`)
+![PgDeck Interactive ER Diagram](./docs/screenshots/04-er-diagram.png)
+
+### Zero-Query Column Stats Profiler (SVG Histogram + Top Values)
+![PgDeck Column Stats Drawer](./docs/screenshots/07-column-stats-drawer.png)
+
+### Polished `public.orders` Grid (2-line Headers, FK Peek, Auto-Refresh 5s, Import, Pin A)
+![PgDeck Polished Orders Grid](./docs/screenshots/06-polished-orders-grid.png)
+
+### In-App MCP Server Hub (JSON-RPC 2.0 Tool Tester & Configs)
+![PgDeck MCP Server Hub](./docs/screenshots/05-mcp-hub.png)
+
+### Live Server Activity Monitor (`pg_stat_activity`)
+![PgDeck Server Activity Monitor](./docs/screenshots/03-server-monitor.png)
+
+---
+
 ## Architecture
 
 ```text
