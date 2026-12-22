@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach artifacts to (e.g. v1.1.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -32,15 +38,28 @@ jobs:
       - name: Build server & client
         run: npm run build
 
-      - name: Package Electron executable & attach to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package Electron executable
+        shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            npx electron-builder --linux AppImage --publish always
+            npx electron-builder --linux AppImage --publish never
           elif [ "$RUNNER_OS" = "Windows" ]; then
-            npx electron-builder --win portable nsis --publish always
+            npx electron-builder --win portable nsis --publish never
           else
-            npx electron-builder --mac dmg zip --publish always
+            npx electron-builder --mac dmg zip --publish never
           fi
-        shell: bash
+          ls -lh release/
+
+      - name: Upload built artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: false
+          fail_on_unmatched_files: false
+          files: |
+            release/*.AppImage
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+            release/latest*.yml
