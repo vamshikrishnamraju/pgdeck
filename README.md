@@ -173,6 +173,15 @@ npm run electron:pack   # unpacked binary at release/linux-unpacked/pgdeck
 npm run electron:dist   # Linux AppImage (win/mac configured in electron-builder.yml)
 ```
 
+### macOS Desktop Install Note
+Release `.dmg` / `.zip` builds are **ad-hoc signed inside-out** (verified with `codesign --verify --deep --strict`) so Apple Silicon accepts the bundle signature. Because open-source CI releases are not Apple-notarized, macOS Gatekeeper may still show an "unverified developer" prompt on first launch — approve it via **System Settings → Privacy & Security → Open Anyway**, or clear the browser quarantine attribute:
+
+```bash
+xattr -cr /Applications/PgDeck.app
+```
+
+> Adding Apple Developer secrets (`CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`) in GitHub Actions automatically enables full Developer ID signing and notarization with no code changes.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

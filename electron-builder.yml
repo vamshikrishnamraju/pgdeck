@@ -1,5 +1,6 @@
 appId: dev.pgdeck.workbench
 productName: PgDeck
+afterPack: scripts/adhoc-sign-mac.cjs
 directories:
   output: release
 files:
@@ -30,3 +31,8 @@ mac:
     - dmg
     - zip
   category: public.app-category.developer-tools
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: electron/entitlements.mac.plist
+  entitlementsInherit: electron/entitlements.mac.plist
+

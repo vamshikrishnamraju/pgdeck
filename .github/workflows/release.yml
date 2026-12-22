@@ -40,6 +40,12 @@ jobs:
 
       - name: Package Electron executable
         shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             npx electron-builder --linux AppImage --publish never
@@ -49,6 +55,19 @@ jobs:
             npx electron-builder --mac dmg zip --publish never
           fi
           ls -lh release/
+
+      - name: Verify macOS signature inside DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          DMG=$(ls release/*.dmg | head -n 1)
+          MOUNT_DIR=$(mktemp -d)
+          trap 'hdiutil detach "$MOUNT_DIR" -quiet || true; rmdir "$MOUNT_DIR" || true' EXIT
+          hdiutil attach "$DMG" -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/PgDeck.app"
+          hdiutil detach "$MOUNT_DIR" -quiet
+          rmdir "$MOUNT_DIR" || true
+          trap - EXIT
 
       - name: Upload built artifacts to GitHub Release
         uses: softprops/action-gh-release@v2
