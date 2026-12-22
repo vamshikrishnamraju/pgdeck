@@ -1,0 +1,46 @@
+name: Build & Publish Electron Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-electron:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build server & client
+        run: npm run build
+
+      - name: Package Electron executable & attach to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            npx electron-builder --linux AppImage --publish always
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            npx electron-builder --win portable nsis --publish always
+          else
+            npx electron-builder --mac dmg zip --publish always
+          fi
+        shell: bash
