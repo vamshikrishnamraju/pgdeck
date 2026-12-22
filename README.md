@@ -6,6 +6,30 @@
 
 ---
 
+## Live Demos — Differentiating Features
+
+### 1. Interactive ER Diagram → Drag/Highlight → FK Inline Peek
+Click any table to illuminate bezier foreign-key edges, drag cards freely, double-click to jump straight into the editable MRT grid, and click any FK cell value to peek at the referenced row inline.
+
+![ER Diagram and FK Inline Peek Demo](./docs/gifs/01-er-diagram-and-fk-peek.gif)
+
+### 2. Zero-Query Column Stats SVG Histogram + Inline Edit + Snapshot Diff (`A ↔ B`)
+Profile any numeric or categorical column instantaneously with zero SQL, edit cells inline on double-click, and compare pinned **Snapshot A** vs live edits cell-by-cell.
+
+![Column Stats and Snapshot Diff Demo](./docs/gifs/02-column-stats-and-diff.gif)
+
+### 3. Full Column DDL Editor (`ADD` → `ALTER` w/ Live SQL Preview → `DDL`)
+Add, rename, alter types (with optional `USING`), toggle `NOT NULL`, set/drop defaults, edit comments, and inspect the updated DDL atomically inside PostgreSQL transactions.
+
+![Full Column DDL Editor Demo](./docs/gifs/03-full-column-ddl-editor.gif)
+
+### 4. In-App MCP Server Hub + Multi-Env Broadcast Query + Material Themes + `Ctrl+K`
+Invoke live JSON-RPC 2.0 MCP tools, broadcast read-only SQL across environments with drift detection, cycle Material themes (*Midnight Teal*, *Obsidian Amber*, *Crisp Light*, *Slate Dark*), and jump anywhere via `Ctrl+K`.
+
+![MCP Hub, Broadcast Query and Themes Demo](./docs/gifs/04-mcp-hub-and-themes.gif)
+
+---
+
 ## Screenshots
 
 ### SQL Workbench & Results Grid (`Slate Dark`)
