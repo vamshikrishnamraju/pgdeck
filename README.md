@@ -152,3 +152,8 @@ See [psr/PSR_REQUIREMENTS.md](./psr/PSR_REQUIREMENTS.md) for SLO definitions and
 - All table grid queries, sorts, filters, and CRUD operations use strict **identifier quoting** and **parameterized placeholders (`$1`, `$2`, ...)**.
 - Read-only connections enforce `SET default_transaction_read_only = on` and reject mutations at the API layer (`403`).
 - Broadcast queries run strictly in read-only mode.
+
+## License
+
+Released under the [MIT License](./LICENSE).
+

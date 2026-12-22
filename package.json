@@ -2,6 +2,7 @@
   "name": "pgdeck",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "main": "electron/main.cjs",
   "author": "PgDeck Team",
   "description": "Lightweight, lightning-fast PostgreSQL web workbench with user profiles, persistent metadata DB, MUI + MRT, CodeMirror autocomplete, draggable panels, TDD, and Playwright UI automation",
