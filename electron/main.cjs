@@ -23,9 +23,7 @@ async function startEmbeddedServer() {
 
   fastifyApp = await mod.createApp({
     dbPath,
-    demoPgUrl:
-      process.env.PGDECK_DEMO_PG_URL ??
-      'postgresql://pgdeck:pgdeck_dev_password@127.0.0.1:5432/pgdeck_demo',
+    demoPgUrl: process.env.PGDECK_DEMO_PG_URL ?? (app.isPackaged ? undefined : 'postgresql://pgdeck:pgdeck_dev_password@127.0.0.1:5432/pgdeck_demo'),
     serveStatic: true,
     staticDir: path.join(app.getAppPath(), 'client', 'dist'),
     logger: false,
@@ -36,6 +34,12 @@ async function startEmbeddedServer() {
   return address;
 }
 
+function sendMenuAction(action) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('pgdeck:menu-action', action);
+  }
+}
+
 function buildAppMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -44,12 +48,38 @@ function buildAppMenu() {
       label: 'File',
       submenu: [
         {
+          label: 'New Query Tab',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => sendMenuAction('new-query'),
+        },
+        {
+          label: 'Save Query',
+          accelerator: 'CmdOrCtrl+S',
+          click: () => sendMenuAction('save-query'),
+        },
+        { type: 'separator' },
+        {
           label: 'Reload Workbench',
           accelerator: 'CmdOrCtrl+R',
           click: () => mainWindow?.reload(),
         },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Query',
+      submenu: [
+        {
+          label: 'Run Query',
+          accelerator: 'CmdOrCtrl+Enter',
+          click: () => sendMenuAction('run-query'),
+        },
+        {
+          label: 'Command Palette',
+          accelerator: 'CmdOrCtrl+K',
+          click: () => sendMenuAction('command-palette'),
+        },
       ],
     },
     {
@@ -82,6 +112,7 @@ function buildAppMenu() {
 
 async function createMainWindow() {
   const url = serverUrl ?? (await startEmbeddedServer());
+  const iconPath = path.resolve(__dirname, '..', 'build', 'icon.png');
 
   mainWindow = new BrowserWindow({
     width: 1480,
@@ -89,6 +120,7 @@ async function createMainWindow() {
     minWidth: 1024,
     minHeight: 680,
     title: 'PgDeck — PostgreSQL Workbench',
+    ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     backgroundColor: '#0f141a',
     autoHideMenuBar: true,
     show: false,

@@ -63,7 +63,9 @@ test.describe('10 - Full Column Edit (DDL ALTER TABLE, Inline Cell Edit & Bulk C
     await expect(page.getByTestId('struct-col-row-e2e_priority')).toHaveCount(0);
   });
 
-  test('edits a cell inline on double-click and bulk-updates a column across selected rows', async ({ page }) => {
+  test('edits a cell inline on double-click and bulk-updates a column across selected rows', async ({ page, request }) => {
+    const { resetTableUiState } = await import('./helpers');
+    await resetTableUiState(request, 'public', 'products');
     await page.goto('/');
     await expect(page.getByTestId('workbench-root')).toBeVisible();
     if (!(await page.getByTestId('schema-explorer').isVisible())) {

@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { resetTableUiState } from './helpers';
 
 test.describe('05 - MRT Data Grid Sorting, Filtering & CRUD', () => {
-  test('sorts, filters, searches, inserts, edits, deletes single row, and bulk deletes rows', async ({ page }) => {
+  test('sorts, filters, searches, inserts, edits, deletes single row, and bulk deletes rows', async ({ page, request }) => {
+    await resetTableUiState(request, 'public', 'products');
     await page.goto('/');
-    if (!(await page.getByTestId('schema-explorer').isVisible().catch(() => false))) {
+    await expect(page.getByTestId('workbench-root')).toBeVisible();
+    if (!(await page.getByTestId('schema-explorer').isVisible())) {
       await page.getByTestId('rail-explorer').click();
     }
     await page.getByTestId('explorer-item-public.products').click();

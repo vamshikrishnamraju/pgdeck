@@ -117,6 +117,7 @@ interface TableTabRuntime {
   columns: ColumnInfo[];
   primaryKeys: string[];
   totalCount: number;
+  isEstimatedCount?: boolean;
   loading: boolean;
   executionMs?: number;
   generatedSql?: string;
@@ -127,6 +128,7 @@ interface TableTabRuntime {
     sorting: Array<{ id: string; desc: boolean }>;
     filters: Array<{ id: string; value: unknown }>;
     globalFilter: string;
+    exactCount?: boolean;
   };
 }
 
@@ -304,7 +306,22 @@ export const WorkbenchApp: React.FC = () => {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const desktop = (window as unknown as { pgdeckDesktop?: { onMenuAction?: (cb: (action: string) => void) => () => void } }).pgdeckDesktop;
+    const unsubscribe = desktop?.onMenuAction?.((action) => {
+      if (action === 'command-palette') {
+        setPaletteOpen((prev) => !prev);
+      } else if (action === 'new-query') {
+        document.querySelector<HTMLButtonElement>('[data-testid="new-query-tab-btn"]')?.click();
+      } else if (action === 'run-query') {
+        document.querySelector<HTMLButtonElement>('[data-testid="run-sql-btn"]')?.click();
+      } else if (action === 'save-query') {
+        document.querySelector<HTMLButtonElement>('[data-testid="save-sql-btn"]')?.click();
+      }
+    });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      unsubscribe?.();
+    };
   }, []);
 
   const refreshMetadata = useCallback(async (connId: string, schema?: string, force = false) => {
@@ -393,6 +410,7 @@ export const WorkbenchApp: React.FC = () => {
           columns: data.columns,
           primaryKeys: data.primaryKeys,
           totalCount: data.totalCount,
+          isEstimatedCount: data.isEstimatedCount,
           executionMs: data.executionMs,
           generatedSql: data.generatedSql,
           isEditable: data.isEditable,
@@ -672,7 +690,33 @@ export const WorkbenchApp: React.FC = () => {
       </Stack>
 
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-        {layout.activePanel === 'explorer' && (
+        {layout.activePanel === 'explorer' && connections.length === 0 && (
+          <Stack
+            data-testid="empty-connections-welcome"
+            spacing={1.25}
+            alignItems="center"
+            justifyContent="center"
+            sx={{ height: '100%', p: 2.5, textAlign: 'center' }}
+          >
+            <CableIcon sx={{ fontSize: 32, color: 'primary.main', opacity: 0.85 }} />
+            <Typography variant="subtitle2" fontWeight={700}>
+              Welcome to PgDeck
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Connect a PostgreSQL database to browse schemas, edit rows &amp; columns, run SQL, and use MCP tools.
+            </Typography>
+            <Button
+              data-testid="welcome-add-connection-btn"
+              variant="contained"
+              size="small"
+              startIcon={<AddIcon sx={{ fontSize: 16 }} />}
+              onClick={() => setConnectionsOpen(true)}
+            >
+              Add Connection
+            </Button>
+          </Stack>
+        )}
+        {layout.activePanel === 'explorer' && connections.length > 0 && (
           <SchemaExplorer
             schemas={schemas}
             activeSchema={activeSchema}
@@ -1000,6 +1044,13 @@ export const WorkbenchApp: React.FC = () => {
             columnsMeta={rt?.columns ?? []}
             primaryKeys={rt?.primaryKeys ?? []}
             totalCount={rt?.totalCount ?? 0}
+            isEstimatedCount={Boolean(rt?.isEstimatedCount)}
+            onRequestExactCount={() =>
+              loadTableTab(activeTab.id, connId, activeTab.schemaName!, activeTab.objectName!, {
+                ...(rt?.query ?? { page: 0, pageSize: preferences?.defaultRowLimit ?? 25, sorting: [], filters: [], globalFilter: '' }),
+                exactCount: true,
+              })
+            }
             loading={Boolean(rt?.loading)}
             executionMs={rt?.executionMs}
             generatedSql={rt?.generatedSql}

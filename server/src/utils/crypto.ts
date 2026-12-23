@@ -46,3 +46,33 @@ export function verifySecret(secret: string, storedHash: string): boolean {
   if (actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(actual, expected);
 }
+
+export function safeTokenEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function createSessionToken(profileId: string, secret: string, ttlSeconds = 12 * 3600): string {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const payload = Buffer.from(JSON.stringify({ pid: profileId, exp }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', deriveKey(secret)).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifySessionToken(token: string | undefined, expectedProfileId: string, secret: string): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', deriveKey(secret)).update(payload).digest('base64url');
+  if (!safeTokenEqual(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { pid?: string; exp?: number };
+    return parsed.pid === expectedProfileId && typeof parsed.exp === 'number' && parsed.exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
+  }
+}
+

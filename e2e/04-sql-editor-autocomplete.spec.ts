@@ -3,9 +3,17 @@ import { test, expect } from '@playwright/test';
 test.describe('04 - SQL Editor, Autocomplete, Save, History & Explain', () => {
   test('executes query, triggers schema-aware autocomplete, formats SQL, explains plan, saves query & logs history', async ({ page }) => {
     await page.goto('/');
+    await expect(page.getByTestId('workbench-root')).toBeVisible();
+    if (!(await page.getByTestId('sql-editor').isVisible().catch(() => false))) {
+      await page.getByTestId('new-query-tab-btn').click();
+    }
     await expect(page.getByTestId('sql-editor')).toBeVisible();
 
-    // Run default sample SQL query
+    // Run deterministic SQL query
+    const starterEditor = page.locator('.cm-content').last();
+    await starterEditor.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('SELECT id, name FROM public.organizations ORDER BY id;');
     await page.getByTestId('run-sql-btn').click();
     await expect(page.getByTestId('mrt-data-grid')).toBeVisible();
     await expect(page.getByTestId('mrt-data-grid')).toContainText('Northstar Systems');

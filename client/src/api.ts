@@ -153,6 +153,7 @@ export const api = {
       sorting: Array<{ id: string; desc: boolean }>;
       filters: Array<{ id: string; value: unknown }>;
       globalFilter?: string;
+      exactCount?: boolean;
     },
   ) =>
     request<{
@@ -162,6 +163,7 @@ export const api = {
       primaryKeys: string[];
       rows: Record<string, unknown>[];
       totalCount: number;
+      isEstimatedCount?: boolean;
       page: number;
       pageSize: number;
       executionMs: number;

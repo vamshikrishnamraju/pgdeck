@@ -22,7 +22,9 @@ test.describe('09 - Next-Gen Differentiators & Full MCP Hub (Strict Assertions)'
     await expect(page.getByTestId('mrt-data-grid')).toContainText('80 rows');
   });
 
-  test('FK Inline Peek, Column Stats Histogram, Snapshot Diff A↔B, and CSV Bulk Import', async ({ page }) => {
+  test('FK Inline Peek, Column Stats Histogram, Snapshot Diff A↔B, and CSV Bulk Import', async ({ page, request }) => {
+    const { resetTableUiState } = await import('./helpers');
+    await resetTableUiState(request, 'public', 'products');
     await page.goto('/');
     await expect(page.getByTestId('workbench-root')).toBeVisible();
     if (!(await page.getByTestId('schema-explorer').isVisible())) {

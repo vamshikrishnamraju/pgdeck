@@ -1,13 +1,15 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'node:path';
 import fs from 'node:fs';
+import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import { MetadataStore } from './db/store.js';
 import { PgManager } from './pg/manager.js';
 import { detectDestructiveSql } from './pg/sqlBuilder.js';
 import { resolveEncryptionSecret } from './utils/keyfile.js';
+import { createSessionToken, safeTokenEqual, verifySessionToken } from './utils/crypto.js';
 import { PgDeckMcpServer, type JsonRpcRequest } from './mcp/mcpServer.js';
 import type { AutoRefreshInterval, ConnectionInput, OpenTabRecord } from './types.js';
 
@@ -18,6 +20,34 @@ export interface AppOptions {
   serveStatic?: boolean;
   staticDir?: string;
   logger?: boolean;
+  mcpToken?: string;
+  mcpReadOnly?: boolean;
+  mcpAllowProdDestructive?: boolean;
+  allowedOrigins?: string[];
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+function isLocalhostOrigin(origin: string, extraAllowed: Set<string>): boolean {
+  if (extraAllowed.has(origin)) return true;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname === '::1';
+  } catch {
+    return false;
+  }
 }
 
 const themeEnum = z.enum([
@@ -74,18 +104,44 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
   const dbPath = options.dbPath ?? process.env.PGDECK_DB_PATH ?? path.resolve(process.cwd(), 'data', 'pgdeck.db');
   const encryptionSecret = resolveEncryptionSecret(options.encryptionSecret, dbPath);
   const demoPgUrl = options.demoPgUrl ?? process.env.PGDECK_DEMO_PG_URL;
+  const mcpToken = options.mcpToken ?? process.env.PGDECK_MCP_TOKEN ?? '';
+  const mcpReadOnly =
+    options.mcpReadOnly ??
+    (process.env.PGDECK_MCP_READONLY === '1' || process.env.PGDECK_MCP_READONLY === 'true');
+  const mcpAllowProdDestructive =
+    options.mcpAllowProdDestructive ??
+    (process.env.PGDECK_MCP_ALLOW_PROD_DESTRUCTIVE === '1' ||
+      process.env.PGDECK_MCP_ALLOW_PROD_DESTRUCTIVE === 'true');
+  const extraAllowedOrigins = new Set(
+    options.allowedOrigins ??
+      (process.env.PGDECK_ALLOWED_ORIGINS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+  );
 
   const store = new MetadataStore(dbPath, encryptionSecret);
   store.seedDemoConnectionIfEmpty(demoPgUrl);
   const pgManager = new PgManager();
-  const mcpServer = new PgDeckMcpServer(store, pgManager);
+  const mcpServer = new PgDeckMcpServer(store, pgManager, {
+    readOnly: mcpReadOnly,
+    allowProdDestructive: mcpAllowProdDestructive,
+    authRequired: mcpToken.length > 0,
+  });
 
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: 10 * 1024 * 1024,
   });
 
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true);
+      if (isLocalhostOrigin(origin, extraAllowedOrigins)) return cb(null, true);
+      return cb(null, false);
+    },
+    credentials: true,
+  });
 
   app.setErrorHandler((err, _req, reply) => {
     const anyErr = err as { statusCode?: number; message?: string; issues?: unknown };
@@ -100,6 +156,32 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
     await pgManager.closeAll();
     store.close();
   });
+
+  const pinCookieName = (profileId: string) => `pgdeck_pin_${profileId}`;
+
+  const issuePinSession = (reply: FastifyReply, profileId: string): string => {
+    const token = createSessionToken(profileId, encryptionSecret);
+    reply.header(
+      'Set-Cookie',
+      `${pinCookieName(profileId)}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`,
+    );
+    return token;
+  };
+
+  const requireProfileUnlocked = (req: FastifyRequest, profileId: string) => {
+    const profile = store.getProfile(profileId);
+    if (!profile) {
+      throw Object.assign(new Error('Profile not found'), { statusCode: 404 });
+    }
+    if (!profile.hasPin) return profile;
+    const cookies = parseCookies(req.headers.cookie);
+    const headerToken = typeof req.headers['x-pgdeck-pin-token'] === 'string' ? req.headers['x-pgdeck-pin-token'] : undefined;
+    const token = headerToken ?? cookies[pinCookieName(profileId)];
+    if (!verifySessionToken(token, profileId, encryptionSecret)) {
+      throw Object.assign(new Error('Profile is locked. Unlock with PIN first.'), { statusCode: 401 });
+    }
+    return profile;
+  };
 
   const requireConn = (connId: string) => {
     const conn = store.getConnectionWithSecret(connId);
@@ -122,7 +204,18 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
     return mcpServer.getInfo(`http://${host}`);
   });
 
-  app.post('/api/mcp', async (req) => {
+  app.post('/api/mcp', async (req, reply) => {
+    if (mcpToken.length > 0) {
+      const auth = req.headers.authorization ?? '';
+      const provided = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+      if (!provided || !safeTokenEqual(provided, mcpToken)) {
+        return reply.status(401).send({
+          jsonrpc: '2.0',
+          id: (req.body as JsonRpcRequest | undefined)?.id ?? null,
+          error: { code: -32001, message: 'Unauthorized: invalid or missing MCP bearer token' },
+        });
+      }
+    }
     const body = req.body as JsonRpcRequest;
     return mcpServer.handleRequest(body);
   });
@@ -141,11 +234,16 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
       })
       .parse(req.body);
     const profile = store.createProfile(body);
+    if (profile.hasPin) {
+      const pinSessionToken = issuePinSession(reply, profile.id);
+      return reply.status(201).send({ profile, pinSessionToken });
+    }
     return reply.status(201).send({ profile });
   });
 
   app.patch('/api/profiles/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     const body = z
       .object({
         name: z.string().min(1).max(80).optional(),
@@ -157,11 +255,16 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
       .parse(req.body);
     const updated = store.updateProfile(id, body);
     if (!updated) return reply.status(404).send({ error: 'Profile not found' });
+    if (updated.hasPin) {
+      const pinSessionToken = issuePinSession(reply, updated.id);
+      return { profile: updated, pinSessionToken };
+    }
     return { profile: updated };
   });
 
   app.delete('/api/profiles/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     try {
       const deleted = store.deleteProfile(id);
       if (!deleted) return reply.status(404).send({ error: 'Profile not found' });
@@ -177,21 +280,26 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
     try {
       const profile = store.verifyAndActivateProfile(id, body.pin);
       if (!profile) return reply.status(404).send({ error: 'Profile not found' });
-      return store.getProfileState(profile.id);
+      const state = store.getProfileState(profile.id);
+      if (profile.hasPin) {
+        const pinSessionToken = issuePinSession(reply, profile.id);
+        return { ...state, pinSessionToken };
+      }
+      return state;
     } catch (err) {
       return reply.status(401).send({ error: err instanceof Error ? err.message : 'Unauthorized' });
     }
   });
 
-  app.get('/api/profiles/:id/state', async (req, reply) => {
+  app.get('/api/profiles/:id/state', async (req) => {
     const { id } = req.params as { id: string };
-    const profile = store.getProfile(id);
-    if (!profile) return reply.status(404).send({ error: 'Profile not found' });
+    requireProfileUnlocked(req, id);
     return store.getProfileState(id);
   });
 
   app.put('/api/profiles/:id/preferences', async (req) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     const body = z
       .object({
         themeId: themeEnum.optional(),
@@ -209,18 +317,21 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
 
   app.put('/api/profiles/:id/layout', async (req) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     const body = layoutSchema.parse(req.body);
     return { layout: store.updateLayout(id, body) };
   });
 
   app.put('/api/profiles/:id/tabs', async (req) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     const body = z.object({ tabs: z.array(tabSchema).max(40) }).parse(req.body);
     return { tabs: store.replaceTabs(id, body.tabs as OpenTabRecord[]) };
   });
 
   app.put('/api/profiles/:id/table-state', async (req) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     const body = z
       .object({
         connectionId: z.string().min(1),
@@ -235,6 +346,7 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
 
   app.put('/api/profiles/:id/query-params', async (req) => {
     const { id } = req.params as { id: string };
+    requireProfileUnlocked(req, id);
     const body = z.object({ params: z.record(z.string()) }).parse(req.body);
     return { savedQueryParams: store.saveQueryParams(id, body.params) };
   });
@@ -242,6 +354,9 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
   // ── Connections ──────────────────────────────────────────────────────────
   app.get('/api/connections', async (req) => {
     const { profileId } = req.query as { profileId?: string };
+    if (profileId) {
+      requireProfileUnlocked(req, profileId);
+    }
     return { connections: store.listConnections(profileId) };
   });
 
@@ -351,6 +466,7 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
         sorting: z.array(z.object({ id: z.string(), desc: z.boolean().default(false) })).default([]),
         filters: z.array(z.object({ id: z.string(), value: z.unknown() })).default([]),
         globalFilter: z.string().optional(),
+        exactCount: z.boolean().optional(),
       })
       .parse(req.body ?? {});
     const conn = requireConn(connId);
@@ -464,13 +580,43 @@ export async function createApp(options: AppOptions = {}): Promise<FastifyInstan
 
   app.get('/api/db/:connId/table/:schema/:name/export', async (req, reply) => {
     const { connId, schema, name } = req.params as { connId: string; schema: string; name: string };
-    const { format = 'csv' } = req.query as { format?: 'csv' | 'json' };
+    const { format = 'csv', maxRows } = req.query as { format?: 'csv' | 'json'; maxRows?: string };
+    const fmt: 'csv' | 'json' = format === 'json' ? 'json' : 'csv';
+    const contentType = fmt === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8';
+    const filename = `${schema}_${name}.${fmt}`;
     const conn = requireConn(connId);
-    const exported = await pgManager.exportTable(conn, schema, name, format === 'json' ? 'json' : 'csv');
-    return reply
-      .header('Content-Type', exported.contentType)
-      .header('Content-Disposition', `attachment; filename="${exported.filename}"`)
-      .send(exported.body);
+    const stream = new PassThrough();
+
+    reply
+      .header('Content-Type', contentType)
+      .header('Content-Disposition', `attachment; filename="${filename}"`)
+      .header('X-PgDeck-Export-Mode', 'cursor-stream');
+
+    const limitNum = maxRows ? Math.max(1, Math.min(500_000, Number(maxRows) || 100_000)) : 100_000;
+    void pgManager
+      .streamExportTable(
+        conn,
+        schema,
+        name,
+        fmt,
+        (chunk) => {
+          if (!stream.write(chunk)) {
+            return new Promise<void>((resolve) => {
+              stream.once('drain', resolve);
+            });
+          }
+        },
+        500,
+        limitNum,
+      )
+      .then(() => {
+        stream.end();
+      })
+      .catch((err) => {
+        stream.destroy(err instanceof Error ? err : new Error(String(err)));
+      });
+
+    return reply.send(stream);
   });
 
   // ── SQL Query Execution, Explain, Cancel ─────────────────────────────────

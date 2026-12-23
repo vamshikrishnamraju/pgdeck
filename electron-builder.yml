@@ -5,6 +5,7 @@ directories:
   output: release
 files:
   - electron/**/*
+  - build/icon.png
   - server/dist/**/*
   - client/dist/**/*
   - package.json
@@ -17,16 +18,19 @@ files:
 asarUnpack:
   - "**/better-sqlite3/**"
 linux:
+  icon: build/icon.png
   target:
     - AppImage
     - dir
   category: Development
   synopsis: Lightweight PostgreSQL desktop workbench
 win:
+  icon: build/icon.png
   target:
     - portable
     - nsis
 mac:
+  icon: build/icon.png
   target:
     - dmg
     - zip

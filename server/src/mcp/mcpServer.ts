@@ -1,6 +1,26 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { MetadataStore } from '../db/store.js';
 import type { PgManager } from '../pg/manager.js';
 import { detectDestructiveSql } from '../pg/sqlBuilder.js';
+
+function resolvePackageVersion(): string {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(here, '..', '..', '..', 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version ?? '1.1.0';
+  } catch {
+    return '1.1.0';
+  }
+}
+
+export interface McpServerOptions {
+  readOnly?: boolean;
+  allowProdDestructive?: boolean;
+  authRequired?: boolean;
+}
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -17,7 +37,7 @@ export interface JsonRpcResponse {
 }
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
-export const MCP_SERVER_INFO = { name: 'pgdeck-mcp', version: '1.0.0' };
+export const MCP_SERVER_INFO = { name: 'pgdeck-mcp', version: resolvePackageVersion() };
 
 export const MCP_TOOLS = [
   {
@@ -165,24 +185,41 @@ export const MCP_PROMPTS = [
 ];
 
 export class PgDeckMcpServer {
+  private readonly options: Required<McpServerOptions>;
+
   constructor(
     private readonly store: MetadataStore,
     private readonly pgManager: PgManager,
-  ) {}
+    options: McpServerOptions = {},
+  ) {
+    this.options = {
+      readOnly: options.readOnly ?? false,
+      allowProdDestructive: options.allowProdDestructive ?? false,
+      authRequired: options.authRequired ?? false,
+    };
+  }
 
   getInfo(baseUrl = 'http://127.0.0.1:3456') {
+    const httpConfig = this.options.authRequired
+      ? {
+          url: `${baseUrl}/api/mcp`,
+          transport: 'http',
+          headers: { Authorization: 'Bearer <PGDECK_MCP_TOKEN>' },
+        }
+      : {
+          url: `${baseUrl}/api/mcp`,
+          transport: 'http',
+        };
     return {
       server: { ...MCP_SERVER_INFO, protocolVersion: MCP_PROTOCOL_VERSION },
+      security: { ...this.options },
       tools: MCP_TOOLS,
       resources: MCP_RESOURCES,
       prompts: MCP_PROMPTS,
       configs: {
         http: {
           mcpServers: {
-            pgdeck: {
-              url: `${baseUrl}/api/mcp`,
-              transport: 'http',
-            },
+            pgdeck: httpConfig,
           },
         },
         stdio: {
@@ -383,10 +420,19 @@ export class PgDeckMcpServer {
         const conn = this.requireConn(String(args.connectionId));
         const sql = String(args.sql ?? '');
         const safety = detectDestructiveSql(sql);
+        if (this.options.readOnly && safety.destructive) {
+          throw new Error(`Blocked by MCP read-only mode (${safety.reasons.join(', ')}).`);
+        }
         if (safety.destructive && !args.allowDestructive) {
           throw new Error(`Blocked destructive SQL (${safety.reasons.join(', ')}). Pass allowDestructive: true to override.`);
         }
-        const exec = await this.pgManager.executeSql(conn, sql);
+        if (safety.destructive && conn.environment === 'prod' && !this.options.allowProdDestructive) {
+          throw new Error(
+            `Blocked destructive SQL on production connection "${conn.name}". Set PGDECK_MCP_ALLOW_PROD_DESTRUCTIVE=1 to override.`,
+          );
+        }
+        const effectiveConn = this.options.readOnly ? { ...conn, isReadOnly: true } : conn;
+        const exec = await this.pgManager.executeSql(effectiveConn, sql);
         if (args.profileId) {
           this.store.recordHistory({
             profileId: String(args.profileId),

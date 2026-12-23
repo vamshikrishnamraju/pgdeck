@@ -19,6 +19,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   Drawer,
   FormControlLabel,
   IconButton,
@@ -74,6 +75,8 @@ interface DataGridMrtProps {
   columnsMeta: ColumnInfo[];
   primaryKeys: string[];
   totalCount: number;
+  isEstimatedCount?: boolean;
+  onRequestExactCount?: () => void;
   loading: boolean;
   executionMs?: number;
   generatedSql?: string;
@@ -122,6 +125,8 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
   columnsMeta,
   primaryKeys,
   totalCount,
+  isEstimatedCount = false,
+  onRequestExactCount,
   loading,
   executionMs,
   isEditable,
@@ -690,6 +695,19 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
     onNotify?.(`Exported ${rows.length} rows as ${format.toUpperCase()}`, 'success');
   };
 
+  const handleFullTableExport = (format: 'csv' | 'json') => {
+    setExportAnchor(null);
+    if (!connectionId || !manualMode) return;
+    const url = `/api/db/${encodeURIComponent(connectionId)}/table/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}/export?format=${format}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${schemaName}_${tableName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    onNotify?.(`Streaming full ${schemaName}.${tableName} export as ${format.toUpperCase()}`, 'info');
+  };
+
   const selectedCount = Object.keys(rowSelection).filter((k) => rowSelection[k]).length;
 
   const table = useMaterialReactTable({
@@ -895,16 +913,42 @@ export const DataGridMrt: React.FC<DataGridMrtProps> = ({
           Export
         </Button>
         <Menu anchorEl={exportAnchor} open={Boolean(exportAnchor)} onClose={() => setExportAnchor(null)}>
-          <MenuItem onClick={() => handleExport('csv')}>Export CSV</MenuItem>
-          <MenuItem onClick={() => handleExport('json')}>Export JSON</MenuItem>
-          <MenuItem onClick={() => handleExport('sql')}>Export SQL INSERTs</MenuItem>
+          <MenuItem onClick={() => handleExport('csv')}>Export CSV (Page)</MenuItem>
+          <MenuItem onClick={() => handleExport('json')}>Export JSON (Page)</MenuItem>
+          <MenuItem onClick={() => handleExport('sql')}>Export SQL INSERTs (Page)</MenuItem>
+          {manualMode && connectionId && [
+            <Divider key="exp-div" />,
+            <MenuItem key="exp-full-csv" data-testid="grid-export-full-csv" onClick={() => handleFullTableExport('csv')}>
+              Export Full Table CSV (Stream)
+            </MenuItem>,
+            <MenuItem key="exp-full-json" data-testid="grid-export-full-json" onClick={() => handleFullTableExport('json')}>
+              Export Full Table JSON (Stream)
+            </MenuItem>,
+          ]}
         </Menu>
-        <Chip
-          label={`${totalCount.toLocaleString()} rows${executionMs !== undefined ? ` · ${formatDurationMs(executionMs)}` : ''}`}
-          size="small"
-          variant="outlined"
-          sx={{ height: 20, fontSize: '10.5px', fontFamily: '"JetBrains Mono", monospace', opacity: 0.85 }}
-        />
+        <Tooltip
+          title={
+            isEstimatedCount
+              ? 'Fast pg_class.reltuples estimate (table ≥ 100k rows). Click to compute exact COUNT(*).'
+              : ''
+          }
+        >
+          <Chip
+            data-testid="grid-row-count-chip"
+            label={`${isEstimatedCount ? '~' : ''}${totalCount.toLocaleString()} rows${isEstimatedCount ? ' (est)' : ''}${executionMs !== undefined ? ` · ${formatDurationMs(executionMs)}` : ''}`}
+            size="small"
+            variant="outlined"
+            color={isEstimatedCount ? 'info' : 'default'}
+            onClick={isEstimatedCount && onRequestExactCount ? onRequestExactCount : undefined}
+            sx={{
+              height: 20,
+              fontSize: '10.5px',
+              fontFamily: '"JetBrains Mono", monospace',
+              opacity: 0.85,
+              cursor: isEstimatedCount && onRequestExactCount ? 'pointer' : 'default',
+            }}
+          />
+        </Tooltip>
       </Stack>
     ),
     muiTablePaperProps: {

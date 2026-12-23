@@ -26,6 +26,10 @@ types.setTypeParser(types.builtins.INT8, (val) => {
   return Number.isSafeInteger(n) ? n : val;
 });
 
+// Preserve bare DATE and TIMESTAMP literals without JS timezone shifts
+types.setTypeParser(types.builtins.DATE, (val) => val);
+types.setTypeParser(types.builtins.TIMESTAMP, (val) => val);
+
 interface PoolEntry {
   pool: pg.Pool;
   fingerprint: string;
@@ -75,7 +79,7 @@ export class PgManager {
   private readonly autocompleteCache = new Map<string, CacheEntry<AutocompletePayload>>();
   private readonly tableMetaCache = new Map<
     string,
-    CacheEntry<{ columns: ColumnInfo[]; primaryKeys: string[]; allowedMap: Map<string, string> }>
+    CacheEntry<{ columns: ColumnInfo[]; primaryKeys: string[]; allowedMap: Map<string, string>; estimatedRows: number }>
   >();
 
   private buildSslConfig(sslMode: ConnectionInput['sslMode']): boolean | { rejectUnauthorized: boolean } {
@@ -405,7 +409,7 @@ export class PgManager {
     schema: string,
     table: string,
     forceRefresh = false,
-  ): Promise<{ columns: ColumnInfo[]; primaryKeys: string[]; allowedMap: Map<string, string> }> {
+  ): Promise<{ columns: ColumnInfo[]; primaryKeys: string[]; allowedMap: Map<string, string>; estimatedRows: number }> {
     const cacheKey = `${conn.id}:${schema}.${table}`;
     const cached = this.tableMetaCache.get(cacheKey);
     if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
@@ -422,6 +426,7 @@ export class PgManager {
         NOT a.attnotnull AS "isNullable",
         pg_get_expr(d.adbin, d.adrelid) AS "defaultValue",
         a.attnum AS "ordinalPosition",
+        GREATEST(c.reltuples::bigint, 0)::bigint AS "estimatedRows",
         col_description(c.oid, a.attnum) AS comment,
         EXISTS (
           SELECT 1 FROM pg_constraint con
@@ -466,9 +471,10 @@ export class PgManager {
       ordinalPosition: Number(r.ordinalPosition),
     }));
 
+    const estimatedRows = Number(colsRes.rows[0]?.estimatedRows ?? 0);
     const primaryKeys = columns.filter((c) => c.isPrimaryKey).map((c) => c.name);
     const allowedMap = new Map(columns.map((c) => [c.name, c.dataType]));
-    const result = { columns, primaryKeys, allowedMap };
+    const result = { columns, primaryKeys, allowedMap, estimatedRows };
 
     this.tableMetaCache.set(cacheKey, { value: result, expiresAt: Date.now() + METADATA_CACHE_TTL_MS });
     return result;
@@ -649,38 +655,70 @@ export class PgManager {
     conn: ConnectionWithSecret,
     schema: string,
     table: string,
-    opts: { page: number; pageSize: number; sorting: SortSpec[]; filters: FilterSpec[]; globalFilter?: string },
+    opts: {
+      page: number;
+      pageSize: number;
+      sorting: SortSpec[];
+      filters: FilterSpec[];
+      globalFilter?: string;
+      exactCount?: boolean;
+      approxThreshold?: number;
+    },
   ) {
     const start = performance.now();
     const meta = await this.getTableMeta(conn, schema, table);
+    const threshold = opts.approxThreshold ?? 100_000;
+    const effectiveSorting =
+      opts.sorting.length > 0
+        ? opts.sorting
+        : meta.primaryKeys.length > 0 && meta.estimatedRows < threshold
+          ? meta.primaryKeys.map((pk) => ({ id: pk, desc: false }))
+          : [];
     const built = buildSelectRowsQuery({
       schema,
       table,
       allowedColumns: meta.allowedMap,
       page: opts.page,
       pageSize: opts.pageSize,
-      sorting: opts.sorting,
+      sorting: effectiveSorting,
       filters: opts.filters,
       globalFilter: opts.globalFilter,
     });
 
     const pool = this.getPool(conn);
-    const dataRes = await pool.query(built.dataSql, built.dataParams);
+    const hasFilter = opts.filters.length > 0 || Boolean(opts.globalFilter?.trim());
+    let isEstimatedCount = false;
     let totalCount = 0;
-    const cleanedRows = dataRes.rows.map((row) => {
-      if (row.__pgdeck_total_count !== undefined) {
-        totalCount = Number(row.__pgdeck_total_count);
-        const copy = { ...row };
-        delete copy.__pgdeck_total_count;
-        return copy;
-      }
-      return row;
-    });
+    let cleanedRows: Array<Record<string, unknown>> = [];
 
-    // If requested page is past the end (empty slice on page > 0), run countSql once
-    if (cleanedRows.length === 0 && opts.page > 0) {
-      const countRes = await pool.query(built.countSql, built.countParams);
-      totalCount = Number(countRes.rows[0]?.total ?? 0);
+    if (!hasFilter && !opts.exactCount && meta.estimatedRows >= threshold) {
+      isEstimatedCount = true;
+      totalCount = meta.estimatedRows;
+      const fastSql = built.dataSql.replace(
+        'SELECT *, COUNT(*) OVER()::bigint AS "__pgdeck_total_count"',
+        'SELECT *',
+      );
+      const fastRes = await pool.query(fastSql, built.dataParams);
+      cleanedRows = fastRes.rows;
+    }
+
+    if (!isEstimatedCount) {
+      const dataRes = await pool.query(built.dataSql, built.dataParams);
+      cleanedRows = dataRes.rows.map((row) => {
+        if (row.__pgdeck_total_count !== undefined) {
+          totalCount = Number(row.__pgdeck_total_count);
+          const copy = { ...row };
+          delete copy.__pgdeck_total_count;
+          return copy;
+        }
+        return row;
+      });
+
+      // If requested page is past the end (empty slice on page > 0), run countSql once
+      if (cleanedRows.length === 0 && opts.page > 0) {
+        const countRes = await pool.query(built.countSql, built.countParams);
+        totalCount = Number(countRes.rows[0]?.total ?? 0);
+      }
     }
 
     const executionMs = Math.round((performance.now() - start) * 100) / 100;
@@ -691,6 +729,7 @@ export class PgManager {
       primaryKeys: meta.primaryKeys,
       rows: cleanedRows,
       totalCount,
+      isEstimatedCount,
       page: opts.page,
       pageSize: opts.pageSize,
       executionMs,
@@ -938,6 +977,82 @@ export class PgManager {
       filename: `${schema}_${table}.csv`,
       body: lines.join('\n'),
     };
+  }
+
+  async streamExportTable(
+    conn: ConnectionWithSecret,
+    schema: string,
+    table: string,
+    format: 'csv' | 'json',
+    onChunk: (chunk: string) => void | Promise<void>,
+    batchSize = 500,
+    maxRows = 100_000,
+  ): Promise<{ rowCount: number }> {
+    const pool = this.getPool(conn);
+    const client = await pool.connect();
+    const cursorName = 'pgdeck_export_cursor';
+    let rowCount = 0;
+
+    const escapeCsv = (val: unknown): string => {
+      if (val === null || val === undefined) return '';
+      const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+      if (/[",\n\r]/.test(str)) {
+        return `"${str.replaceAll('"', '""')}"`;
+      }
+      return str;
+    };
+
+    try {
+      await client.query('BEGIN READ ONLY');
+      const target = qualifiedName(schema, table);
+      const limitClause = maxRows > 0 ? ` LIMIT ${Math.floor(maxRows)}` : '';
+      await client.query(`DECLARE ${cursorName} NO SCROLL CURSOR FOR SELECT * FROM ${target}${limitClause}`);
+
+      let wroteHeader = false;
+      let headers: string[] = [];
+      let firstJsonRow = true;
+      if (format === 'json') {
+        await onChunk('[\n');
+      }
+
+      while (true) {
+        const res = await client.query(`FETCH ${Math.max(50, Math.min(2000, batchSize))} FROM ${cursorName}`);
+        if (!wroteHeader) {
+          headers = res.fields.map((f) => f.name);
+          if (format === 'csv') {
+            await onChunk(headers.map(escapeCsv).join(','));
+          }
+          wroteHeader = true;
+        }
+        if (res.rows.length === 0) break;
+
+        if (format === 'csv') {
+          const batchLines = res.rows.map((row) => headers.map((h) => escapeCsv(row[h])).join(','));
+          await onChunk('\n' + batchLines.join('\n'));
+        } else {
+          const parts: string[] = [];
+          for (const row of res.rows) {
+            parts.push(`${firstJsonRow ? '  ' : ',\n  '}${JSON.stringify(row)}`);
+            firstJsonRow = false;
+          }
+          await onChunk(parts.join(''));
+        }
+        rowCount += res.rows.length;
+      }
+
+      if (format === 'json') {
+        await onChunk(firstJsonRow ? ']' : '\n]');
+      }
+
+      await client.query(`CLOSE ${cursorName}`);
+      await client.query('COMMIT');
+      return { rowCount };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async getErDiagram(conn: ConnectionWithSecret, schema: string) {
